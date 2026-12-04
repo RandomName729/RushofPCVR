@@ -12,6 +12,7 @@
 #include "core/libraries/system/systemservice.h"
 #ifdef ENABLE_OPENXR_HOST
 #include "core/vr/openxr_host.h"
+#include "core/vr/vr_runtime.h"
 #endif
 #include "imgui/notifications_layer.h"
 #include "imgui/renderer/imgui_core.h"
@@ -1166,9 +1167,17 @@ HmdFrames Presenter::PrepareHmdFrame(std::span<const AmdGpu::Image, 2> eye_textu
     }();
     hmd_settings.fxaa = fxaa;
     if (frame != nullptr) {
-        // The marker is for hosts that only see the picture; a VR host is told the frame's id.
+        // The marker (a row of black and white blocks at the top left, a new pattern every
+        // frame) is for a host that only sees the window's picture and must tell the frames
+        // apart. Nothing on PC reads it (a VR host is told the frame's id), and in the window it
+        // looked like flickering noise along the top edge, so it is only stamped when
+        // SHADPS4_FRAME_MARKER=1 asks for it.
+        static const bool marker_wanted = [] {
+            const char* value = std::getenv("SHADPS4_FRAME_MARKER");
+            return value != nullptr && value[0] != '\0' && value[0] != '0';
+        }();
         const std::optional<u32> marker =
-            exported ? std::nullopt : std::optional<u32>{frame_id};
+            exported || !marker_wanted ? std::nullopt : std::optional<u32>{frame_id};
         if (!exported && one_picture) {
             const HostPasses::PostProcessingPass::Region whole{
                 .input = eye_views[0],
@@ -1183,11 +1192,17 @@ HmdFrames Presenter::PrepareHmdFrame(std::span<const AmdGpu::Image, 2> eye_textu
                 // circle (centres and radii as measured for the mask, in picture units), so the
                 // view has no black corners. SHADPS4_PC_WINDOW_ZOOM scales it: below 1 closer
                 // in, above 1 more of the picture (and so black corners again).
+                // Flat mode (SHADPS4_FLAT) zooms in a little by itself: near the lens circle's
+                // edge the title draws with less care (noise at the top of the window).
+                static const bool flat = [] {
+                    const char* value = std::getenv("SHADPS4_FLAT");
+                    return value != nullptr && value[0] != '\0' && value[0] != '0';
+                }();
                 static const float zoom = [] {
                     const char* value = std::getenv("SHADPS4_PC_WINDOW_ZOOM");
                     return value != nullptr
                                ? std::clamp(static_cast<float>(std::atof(value)), 0.3f, 2.0f)
-                               : 1.0f;
+                               : (flat ? 0.88f : 1.0f);
                 }();
                 constexpr float radius_x = 0.2816f, radius_y = 0.523f;
                 const float centre_x = window_view == 2 ? 0.7533f : 0.2335f;
@@ -1197,12 +1212,38 @@ HmdFrames Presenter::PrepareHmdFrame(std::span<const AmdGpu::Image, 2> eye_textu
                 const float width_per_height = shape * static_cast<float>(eye_height) /
                                                static_cast<float>(eye_width);
                 const float a = width_per_height / radius_x;
-                const float half_h = 0.97f * zoom / std::sqrt(a * a + 1.0f / (radius_y * radius_y));
-                const float half_w = half_h * width_per_height;
+                float half_h = 0.97f * zoom / std::sqrt(a * a + 1.0f / (radius_y * radius_y));
+                float half_w = half_h * width_per_height;
+                if (flat) {
+                    // In flat mode the view stays inside its own eye's part of the picture: the
+                    // two lens circles overlap a little (the other eye's picture showed at the
+                    // right edge, like a small mirror), and past the picture's edge there is only
+                    // its border colour (a blue line at the left).
+                    constexpr float edge = 0.01f;
+                    const float lowest = window_view == 2 ? 0.2335f + radius_x + edge : edge;
+                    const float highest =
+                        window_view == 2 ? 1.0f - edge : 0.7533f - radius_x - edge;
+                    const float room = std::min(centre_x - lowest, highest - centre_x);
+                    if (room > 0.05f && half_w > room) {
+                        half_h *= room / half_w;
+                        half_w = room;
+                    }
+                }
                 window_settings.crop_x = centre_x - half_w;
                 window_settings.crop_y = centre_y - half_h;
                 window_settings.crop_w = half_w * 2.0f;
                 window_settings.crop_h = half_h * 2.0f;
+                // Flat mode's widescreen view: the title was told the field of view that has a
+                // rectangle inside the left eye's circle look straight ahead in its middle; the
+                // window shows that rectangle (the part of it that fits the window's shape).
+                if (const auto* wide = Core::Vr::Runtime::Instance().WideFlatFrame();
+                    wide != nullptr && window_view == 1) {
+                    const auto crop = Core::Vr::FlatCropFor(*wide, shape);
+                    window_settings.crop_x = crop.x;
+                    window_settings.crop_y = crop.y;
+                    window_settings.crop_w = crop.w;
+                    window_settings.crop_h = crop.h;
+                }
                 if (window_view == 3) {
                     // The merged view: the left eye's crop fades into the right eye's, the same
                     // crop around the other circle. SHADPS4_PC_WINDOW_BLEND is half the width of

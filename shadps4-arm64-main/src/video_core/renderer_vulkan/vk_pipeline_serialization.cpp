@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: Copyright 2025-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <cstdio>
+#include <new>
 
 #include "common/serdes.h"
 #include "core/emulator_settings.h"
@@ -15,7 +17,9 @@
 namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
 static constexpr u32 ShaderBinaryVersion = 2u;
-static constexpr u32 ShaderMetaVersion = 2u;
+// 4: the image and sampler lists of a shader's info are saved by their entries (they were copied
+// with the rest of the info as raw bytes, which kept pointers from the run that saved it).
+static constexpr u32 ShaderMetaVersion = 4u;
 static constexpr u32 PipelineKeyVersion = 2u;
 } // namespace Serialization
 
@@ -142,6 +146,15 @@ bool ComputePipeline::SerializationSupport::Deserialize(Serialization::Archive& 
     return true;
 }
 
+// A texture whose mip levels the shader picks at run time needs the game's own description of it
+// (its sharp) to lay out the pipeline, and that is only there while the game draws. Such pipelines
+// are not preloaded: they are made when the game first uses them, like any new pipeline.
+static bool NeedsSharpsToLayOut(const Shader::Info& info) {
+    return std::ranges::any_of(info.images, [](const Shader::ImageResource& image) {
+        return image.mip_fallback_mode == Shader::MipStorageFallbackMode::DynamicIndex;
+    });
+}
+
 bool PipelineCache::LoadComputePipeline(Serialization::Archive& ar) {
     compute_key.Deserialize(ar);
 
@@ -158,6 +171,11 @@ bool PipelineCache::LoadComputePipeline(Serialization::Archive& ar) {
     Serialization::Archive meta_ar{std::move(meta_blob)};
 
     if (!LoadPipelineStage(meta_ar, 0)) {
+        return false;
+    }
+    if (NeedsSharpsToLayOut(*infos[0])) {
+        infos.fill(nullptr);
+        modules.fill(nullptr);
         return false;
     }
 
@@ -232,6 +250,12 @@ bool PipelineCache::LoadGraphicsPipeline(Serialization::Archive& ar) {
         Serialization::Archive meta_ar{std::move(meta_blob)};
 
         if (!LoadPipelineStage(meta_ar, stage_idx)) {
+            return false;
+        }
+        if (NeedsSharpsToLayOut(*infos[stage_idx])) {
+            infos.fill(nullptr);
+            modules.fill(nullptr);
+            fetch_shader.reset();
             return false;
         }
     }
@@ -384,15 +408,29 @@ void Info::Serialize(Serialization::Archive& ar) const {
     info.Write(this, sizeof(InfoPersistent));
     info.Write(flattened_ud_buf);
     srt_info.Serialize(ar);
+    // The image and sampler lists are small_vectors, which point to their entries: saved by
+    // their entries.
+    info.Write(images);
+    info.Write(samplers);
 }
 
 bool Info::Deserialize(Serialization::Archive& ar) {
     Serialization::Reader info{ar};
 
     info.Read(this, sizeof(Shader::InfoPersistent));
+    // The raw bytes above brought the image and sampler lists' pointers from the run that saved
+    // it. They own nothing here: make them valid empty lists again (freeing such a pointer would
+    // break the heap), and read their entries further on.
+    new (&images) ImageResourceList();
+    new (&samplers) SamplerResourceList();
     info.Read(flattened_ud_buf);
 
-    return srt_info.Deserialize(ar);
+    if (!srt_info.Deserialize(ar)) {
+        return false;
+    }
+    info.Read(images);
+    info.Read(samplers);
+    return true;
 }
 
 void Gcn::FetchShaderData::Serialize(Serialization::Archive& ar) const {

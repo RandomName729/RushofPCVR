@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -49,6 +50,26 @@ struct Fov {
     float tan_top{1.262872f};
     float tan_bottom{1.262872f};
 };
+
+/// Flat mode's widescreen view. The title draws each eye inside a lens circle; the window shows
+/// a rectangle from inside the left eye's circle, centred on straight ahead (which is not the
+/// circle's middle), the same amount to the left and right, and up and down: a plain widescreen
+/// picture, not the off-centre cut-out of a headset's eye. The title is told the same field of
+/// view as without it (telling it another one moved the lens circle into the picture).
+struct FlatFrame {
+    Fov fov;       ///< What the title is told (for the left eye "out" is its left side).
+    float tan_h{}; ///< The rectangle reaches this far left and right of straight ahead,
+    float tan_v{}; ///< and this far up and down (tangents).
+};
+/// The widest such rectangle for a window width_per_height in shape, at most max_degrees across
+/// (0: as wide as fits).
+FlatFrame MakeFlatFrame(const Fov& told, float max_degrees, float width_per_height);
+/// The part of the title's picture (both eyes side by side, 0 to 1 across and down all of it)
+/// that fills a window of that shape: straight ahead in its middle, as much as the frame has.
+struct PictureCrop {
+    float x{}, y{}, w{1.0f}, h{1.0f};
+};
+PictureCrop FlatCropFor(const FlatFrame& frame, float window_width_per_height);
 
 /// A tracked device sample, expressed in PSVR tracker space: metres, +X right, +Y up and
 /// -Z towards the camera the player is facing.
@@ -104,6 +125,24 @@ struct Config {
     /// to be presented when they calibrate.
     Vec3 pad_offset{0.0f, -0.17f, -0.50f};
     bool pad_follows_head{true};
+    /// Flat mode (SHADPS4_FLAT=1): the title gets a headset, but no real one is behind it. The
+    /// player sees one eye's picture in the window on the PC and turns the view with the mouse
+    /// (SHADPS4_FLAT_CONTROLS=keyboard) or the d-pad; the controller is held in front of the
+    /// view and points where it looks, so the guns turn with it.
+    bool flat{false};
+    bool flat_mouse{false};
+    /// Degrees the view turns for 100 pixels of mouse movement (SHADPS4_FLAT_MOUSE).
+    float flat_mouse_degrees{8.0f};
+    bool flat_invert_y{false};
+    /// Degrees a second the view turns while the d-pad is held (SHADPS4_FLAT_LOOK_SPEED).
+    float flat_look_speed{90.0f};
+    /// The widescreen view (see FlatFrame; SHADPS4_FLAT_WIDE=0: the plain cut-out of the left
+    /// eye as before) and how wide it is at most, in degrees across (SHADPS4_FLAT_FOV; 0: as
+    /// wide as the lens circle allows).
+    bool flat_wide{true};
+    float flat_fov{0.0f};
+    /// How far below the eyes the hands are held, in metres (SHADPS4_FLAT_HANDS, in cm).
+    float flat_hands_below{0.11f};
 };
 
 class Runtime {
@@ -116,6 +155,29 @@ public:
     bool IsHeadsetConnected() const {
         return config.headset_connected;
     }
+    bool IsFlat() const {
+        return config.flat;
+    }
+    /// Flat mode with keyboard and mouse: the window keeps the mouse and turns the view with it.
+    bool FlatUsesMouse() const {
+        return config.flat && config.flat_mouse;
+    }
+    /// Flat mode's widescreen view, when it is on (null otherwise).
+    const FlatFrame* WideFlatFrame() const {
+        return config.flat && config.flat_wide ? &flat_frame : nullptr;
+    }
+    /// Flat mode: the mouse moved by this many pixels (right and down positive).
+    void FlatMouseMoved(float dx, float dy);
+    /// Flat mode: a direction of the d-pad was pressed or let go. The d-pad turns the view
+    /// while it is held, and the title does not see it.
+    enum class FlatLook { Up, Down, Left, Right };
+    void FlatDpad(FlatLook direction, bool pressed);
+    /// Flat mode: leaning the head to the side, or ducking, while held (to get out of the way
+    /// of what the ride swings at the player). Leaning both ways at once is ducking.
+    enum class FlatMove { LeanLeft, LeanRight, Duck };
+    void FlatBody(FlatMove move, bool pressed);
+    /// Flat mode: both hands further out (positive) or closer in, in steps of the mouse wheel.
+    void FlatReach(float steps);
     const Config& GetConfig() const {
         return config;
     }
@@ -236,6 +298,9 @@ private:
     Runtime();
 
     DeviceState DemoHead() const;
+    /// Flat mode: the head where the view looks, after turning it for the time since last.
+    DeviceState FlatHeadLocked();
+    DeviceState FlatPadLocked() const;
     void RecenterSeatLocked();
     void PlaceHead();
     Vec3 PositionToTracker(const Vec3& host) const;
@@ -303,6 +368,23 @@ private:
     std::function<void(const PadFeedback&)> pad_feedback_listener;
     std::function<void(const PresentedFrame&)> frame_listener;
     u32 frame_counter{};
+    // Flat mode: which way the view looks (radians; yaw positive to the left, pitch up), and
+    // the d-pad directions held.
+    float flat_yaw{};
+    float flat_pitch{};
+    std::array<bool, 4> flat_dpad{};
+    std::array<bool, 3> flat_body{};
+    // How far the head is leaned (to the right) and lowered, in metres, eased towards what is
+    // held; and how far in front of the head the hands are.
+    float flat_lean{};
+    float flat_duck{};
+    Vec3 flat_head_velocity;
+    float flat_reach{0.50f};
+    FlatFrame flat_frame;
+    Vec3 flat_angular_velocity;
+    std::chrono::steady_clock::time_point flat_time;
+    bool flat_time_valid{};
+    u64 flat_sequence{};
 };
 
 } // namespace Core::Vr

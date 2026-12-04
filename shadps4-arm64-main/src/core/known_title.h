@@ -40,6 +40,10 @@ bool IsRushOfBlood();
 /// The release of Rush of Blood this is, as a name for the log ("US", "Europe", ...).
 const char* RushRelease();
 
+/// Whether the game was patched to take the sticks without its dead zone (flat mode with
+/// keyboard and mouse, see PatchRushArms): the mouse wheel then starts the sticks at the middle.
+bool RushSticksWithoutDeadZone();
+
 /// Called when the title has handed in a frame (sceGnmSubmitDone): sets the title's time step
 /// to what its frames take. SHADPS4_TITLE_TIMESTEP=0 leaves the title to its own; a number of
 /// frames a second instead of 0 is the slowest rate still made up for (20 unless told).

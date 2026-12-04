@@ -155,6 +155,37 @@ FileConfig LoadFileConfig() {
     if (EnvFlag("SHADPS4_VR_DEMO", flag)) {
         result.config.demo_motion = flag;
     }
+    if (EnvFlag("SHADPS4_FLAT", flag)) {
+        result.config.flat = flag;
+    }
+    if (const char* controls = std::getenv("SHADPS4_FLAT_CONTROLS"); controls != nullptr) {
+        const std::string_view value{controls};
+        result.config.flat_mouse = value == "keyboard" || value == "mouse" || value == "kbm";
+    }
+    if (const char* mouse = std::getenv("SHADPS4_FLAT_MOUSE");
+        mouse != nullptr && *mouse != '\0') {
+        result.config.flat_mouse_degrees =
+            std::clamp(static_cast<float>(std::atof(mouse)), 0.5f, 50.0f);
+    }
+    if (EnvFlag("SHADPS4_FLAT_INVERT_Y", flag)) {
+        result.config.flat_invert_y = flag;
+    }
+    if (const char* speed = std::getenv("SHADPS4_FLAT_LOOK_SPEED");
+        speed != nullptr && *speed != '\0') {
+        result.config.flat_look_speed =
+            std::clamp(static_cast<float>(std::atof(speed)), 20.0f, 360.0f);
+    }
+    if (EnvFlag("SHADPS4_FLAT_WIDE", flag)) {
+        result.config.flat_wide = flag;
+    }
+    if (const char* fov = std::getenv("SHADPS4_FLAT_FOV"); fov != nullptr && *fov != '\0') {
+        const float degrees = static_cast<float>(std::atof(fov));
+        result.config.flat_fov = degrees <= 0.0f ? 0.0f : std::clamp(degrees, 40.0f, 130.0f);
+    }
+    if (const char* hands = std::getenv("SHADPS4_FLAT_HANDS"); hands != nullptr && *hands != '\0') {
+        result.config.flat_hands_below =
+            std::clamp(static_cast<float>(std::atof(hands)), -10.0f, 40.0f) * 0.01f;
+    }
     if (const char* anchor = std::getenv("SHADPS4_VR_PAD_ANCHOR"); anchor != nullptr) {
         result.config.pad_follows_head = std::string_view{anchor} != "seat";
     }
@@ -216,9 +247,36 @@ void Runtime::Configure(bool psvr_supported, bool psvr_required) {
         config.headset_connected = psvr_required;
         break;
     }
+    if (config.flat) {
+        // Flat mode: a headset the title can use, with nothing real behind it. The view is the
+        // player's to turn (see FlatHeadLocked); what the title draws is seen in the window.
+        config.headset_connected = true;
+        config.fov_from_headset = false;
+        EnableViewGestures(true);
+        if (config.flat_wide) {
+            // The widescreen view: the window shows a rectangle around straight ahead (made for
+            // a 16:9 window; another shape shows less of it up and down or to the sides). The
+            // title's field of view and eyes stay as they are: the lens circle it draws moves
+            // with them, and must stay out of the rectangle.
+            flat_frame = MakeFlatFrame(config.fov, config.flat_fov, 16.0f / 9.0f);
+            const auto deg = [](float tangent) { return std::atan(tangent) * 57.29578f; };
+            LOG_INFO(Core_Vr,
+                     "Flat mode: widescreen view, {:.0f} by {:.0f} degrees, around straight ahead; "
+                     "the title draws {:.1f}/{:.1f}/{:.1f}/{:.1f} degrees an eye (out, in, up, "
+                     "down)",
+                     2.0f * deg(flat_frame.tan_h), 2.0f * deg(flat_frame.tan_v),
+                     deg(config.fov.tan_out), deg(config.fov.tan_in), deg(config.fov.tan_top),
+                     deg(config.fov.tan_bottom));
+        }
+        LOG_INFO(Core_Vr,
+                 "Flat mode: no headset is used; the view turns with the {}, {:.1f} degrees for "
+                 "100 pixels of the mouse, {:.0f} degrees a second with the d-pad",
+                 config.flat_mouse ? "mouse" : "d-pad", config.flat_mouse_degrees,
+                 config.flat_look_speed);
+    }
     // An application driving a real headset on the other end of SHADPS4_VR_SOCKET is as
     // connected as a headset gets.
-    if (file_config.mode != HeadsetMode::Off && HostLink::Instance().Start()) {
+    else if (file_config.mode != HeadsetMode::Off && HostLink::Instance().Start()) {
         config.headset_connected = true;
     }
 #ifdef ENABLE_OPENXR_HOST
@@ -232,9 +290,10 @@ void Runtime::Configure(bool psvr_supported, bool psvr_required) {
     }
 #endif
     LOG_INFO(Core_Vr,
-             "Virtual headset {} (title supports PSVR: {}, requires PSVR: {}), refresh {} Hz, "
+             "Virtual headset {}{} (title supports PSVR: {}, requires PSVR: {}), refresh {} Hz, "
              "ipd {:.1f} mm, demo motion {}",
-             config.headset_connected ? "connected" : "not connected", psvr_supported,
+             config.headset_connected ? "connected" : "not connected",
+             config.flat ? " (flat mode)" : "", psvr_supported,
              psvr_required, config.refresh_rate, config.ipd * 1000.0f, config.demo_motion);
 }
 
@@ -262,6 +321,12 @@ void Runtime::PlaceHead() {
 }
 
 void Runtime::RecenterSeatLocked() {
+    if (config.flat) {
+        flat_yaw = 0.0f;
+        flat_pitch = 0.0f;
+        LOG_INFO(Core_Vr, "Flat mode: the view looks straight ahead again");
+        return;
+    }
     if (!host_head.tracked) {
         return;
     }
@@ -643,7 +708,77 @@ float Degrees(float tangent) {
     return std::atan(tangent) * 57.29578f;
 }
 
+// The title's picture (both eyes side by side; x and y 0 to 1 across and down all of it): the
+// left eye's lens circle as measured (the presenter's mask has the same numbers), and where the
+// left eye's own part of it ends (the right eye's circle starts at 0.7533 - 0.2816).
+constexpr float LeftCircleX = 0.2335f;
+constexpr float CircleY = 0.475f;
+constexpr float CircleRadiusX = 0.2816f;
+constexpr float CircleRadiusY = 0.523f;
+constexpr float LeftEyeLowestX = 0.01f;
+constexpr float LeftEyeHighestX = 0.7533f - 0.2816f - 0.01f;
+
 } // namespace
+
+FlatFrame MakeFlatFrame(const Fov& told, float max_degrees, float width_per_height) {
+    FlatFrame frame;
+    frame.fov = told;
+    const float shape = std::max(width_per_height, 0.5f);
+    // The title spreads an eye's field of view evenly over its picture: across the left eye's
+    // half from -tan_out to +tan_in, down it from +tan_top to -tan_bottom. Straight ahead is
+    // where both are 0, and a rectangle tan_x across and tan_x / shape up and down from it
+    // covers this much of the picture (picture units):
+    const float across = told.tan_out + told.tan_in;
+    const float down = told.tan_top + told.tan_bottom;
+    const float ahead_x = 0.5f * told.tan_out / across;
+    const float ahead_y = told.tan_top / down;
+    const auto fits = [&](float tan_x) {
+        const float half_w = 0.5f * tan_x / across;
+        const float half_h = tan_x / shape / down;
+        if (ahead_x - half_w < LeftEyeLowestX || ahead_x + half_w > LeftEyeHighestX ||
+            ahead_y - half_h < 0.0f || ahead_y + half_h > 1.0f) {
+            return false;
+        }
+        // All four corners inside the lens circle, with a little room.
+        for (const float x : {ahead_x - half_w, ahead_x + half_w}) {
+            for (const float y : {ahead_y - half_h, ahead_y + half_h}) {
+                const float dx = (x - LeftCircleX) / CircleRadiusX;
+                const float dy = (y - CircleY) / CircleRadiusY;
+                if (dx * dx + dy * dy > 0.97f * 0.97f) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    };
+    float lowest = 0.0f;
+    float highest = 4.0f;
+    for (int i = 0; i < 40; ++i) {
+        const float middle = 0.5f * (lowest + highest);
+        (fits(middle) ? lowest : highest) = middle;
+    }
+    frame.tan_h = lowest;
+    if (max_degrees > 0.0f) {
+        frame.tan_h = std::min(frame.tan_h, std::tan(max_degrees * 0.5f * 0.01745329f));
+    }
+    frame.tan_v = frame.tan_h / shape;
+    return frame;
+}
+
+PictureCrop FlatCropFor(const FlatFrame& frame, float window_width_per_height) {
+    const float shape = std::max(window_width_per_height, 0.2f);
+    // As much of the frame as fits the window's shape, straight ahead in the middle.
+    const float tan_x = std::min(frame.tan_h, frame.tan_v * shape);
+    const float tan_y = tan_x / shape;
+    const float across = frame.fov.tan_out + frame.fov.tan_in;
+    const float down = frame.fov.tan_top + frame.fov.tan_bottom;
+    PictureCrop crop;
+    crop.x = 0.5f * (frame.fov.tan_out - tan_x) / across;
+    crop.w = 0.5f * 2.0f * tan_x / across;
+    crop.y = (frame.fov.tan_top - tan_y) / down;
+    crop.h = 2.0f * tan_y / down;
+    return crop;
+}
 
 void Runtime::NoteHeadsetFov(const Fov& fov) {
     bool changed;
@@ -791,6 +926,12 @@ DeviceState Runtime::DemoHead() const {
 }
 
 DeviceState Runtime::GetHead() {
+    if (config.flat) {
+        // Holding OPTIONS resets the view; with no headset nobody else looks after that.
+        PollViewGestures();
+        std::scoped_lock lock{mutex};
+        return FlatHeadLocked();
+    }
     std::scoped_lock lock{mutex};
     if (head.sequence == 0) {
         return DemoHead();
@@ -806,6 +947,9 @@ DeviceState Runtime::GetHead() {
 
 DeviceState Runtime::GetPad() {
     std::scoped_lock lock{mutex};
+    if (config.flat) {
+        return FlatPadLocked();
+    }
     if (pad.sequence != 0 && pad_position_tracked) {
         return pad;
     }
@@ -867,6 +1011,117 @@ DeviceState Runtime::GetPad() {
         state.angular_velocity = pad.angular_velocity;
     }
     state.sequence = pad.sequence;
+    state.tracked = true;
+    return state;
+}
+
+void Runtime::FlatMouseMoved(float dx, float dy) {
+    static constexpr float MaxPitch = 1.2f;
+    std::scoped_lock lock{mutex};
+    const float radians_per_pixel = config.flat_mouse_degrees * 0.01f * 0.01745329f;
+    // To the right is a negative yaw; down is a negative pitch unless the player wants it the
+    // other way round.
+    flat_yaw -= dx * radians_per_pixel;
+    flat_pitch += (config.flat_invert_y ? dy : -dy) * radians_per_pixel;
+    flat_pitch = std::clamp(flat_pitch, -MaxPitch, MaxPitch);
+    static constexpr float Pi = 3.14159265f;
+    flat_yaw -= 2.0f * Pi * std::round(flat_yaw / (2.0f * Pi));
+}
+
+void Runtime::FlatDpad(FlatLook direction, bool pressed) {
+    std::scoped_lock lock{mutex};
+    flat_dpad[static_cast<size_t>(direction)] = pressed;
+}
+
+void Runtime::FlatBody(FlatMove move, bool pressed) {
+    std::scoped_lock lock{mutex};
+    flat_body[static_cast<size_t>(move)] = pressed;
+}
+
+void Runtime::FlatReach(float steps) {
+    static constexpr float Step = 0.05f;
+    std::scoped_lock lock{mutex};
+    flat_reach = std::clamp(flat_reach + steps * Step, 0.25f, 0.90f);
+}
+
+DeviceState Runtime::FlatHeadLocked() {
+    static constexpr float MaxPitch = 1.2f;
+    static constexpr float Pi = 3.14159265f;
+    const auto now = std::chrono::steady_clock::now();
+    const float elapsed =
+        flat_time_valid
+            ? std::clamp(std::chrono::duration<float>(now - flat_time).count(), 0.0f, 0.1f)
+            : 0.0f;
+    flat_time = now;
+    flat_time_valid = true;
+
+    const auto held = [&](FlatLook direction) {
+        return flat_dpad[static_cast<size_t>(direction)] ? 1.0f : 0.0f;
+    };
+    const float speed = config.flat_look_speed * 0.01745329f;
+    const float yaw_rate = speed * (held(FlatLook::Left) - held(FlatLook::Right));
+    // Up and down a little slower: there is less of it to look over.
+    const float pitch_rate = 0.7f * speed * (held(FlatLook::Up) - held(FlatLook::Down));
+    flat_yaw += yaw_rate * elapsed;
+    flat_yaw -= 2.0f * Pi * std::round(flat_yaw / (2.0f * Pi));
+    flat_pitch = std::clamp(flat_pitch + pitch_rate * elapsed, -MaxPitch, MaxPitch);
+
+    // Pitch turns about the head's own right-hand side, which the yaw has turned.
+    const Quat yaw_only = FromYawPitch(flat_yaw, 0.0f);
+    const Vec3 pitch_axis = Rotate(yaw_only, {pitch_rate, 0.0f, 0.0f});
+    flat_angular_velocity = {pitch_axis.x, pitch_axis.y + yaw_rate, pitch_axis.z};
+
+    // Leaning and ducking ease in and out (a head does not jump), as far as a seated player
+    // gets out of the way. Both sides held at once is a duck.
+    static constexpr float LeanDistance = 0.30f;
+    static constexpr float DuckDistance = 0.32f;
+    static constexpr float EaseTime = 0.12f;
+    const bool left = flat_body[static_cast<size_t>(FlatMove::LeanLeft)];
+    const bool right = flat_body[static_cast<size_t>(FlatMove::LeanRight)];
+    const bool duck = flat_body[static_cast<size_t>(FlatMove::Duck)] || (left && right);
+    const float lean_goal = left == right ? 0.0f : (right ? LeanDistance : -LeanDistance);
+    const float duck_goal = duck ? DuckDistance : 0.0f;
+    const float blend = elapsed > 0.0f ? 1.0f - std::exp(-elapsed / EaseTime) : 0.0f;
+    const float lean_before = flat_lean;
+    const float duck_before = flat_duck;
+    flat_lean += (lean_goal - flat_lean) * blend;
+    flat_duck += (duck_goal - flat_duck) * blend;
+    // Sideways is the body's sideways: the way the view faces along the ground.
+    const Vec3 offset = Rotate(yaw_only, {flat_lean, -flat_duck, 0.0f});
+    if (elapsed > 0.0f) {
+        const Vec3 moved =
+            Rotate(yaw_only, {flat_lean - lean_before, duck_before - flat_duck, 0.0f});
+        flat_head_velocity = {moved.x / elapsed, moved.y / elapsed, moved.z / elapsed};
+    }
+
+    DeviceState state;
+    state.pose.position = {config.origin_offset.x + offset.x, config.origin_offset.y + offset.y,
+                           config.origin_offset.z + offset.z};
+    state.pose.orientation = FromYawPitch(flat_yaw, flat_pitch);
+    state.linear_velocity = flat_head_velocity;
+    state.angular_velocity = flat_angular_velocity;
+    state.sequence = ++flat_sequence;
+    state.tracked = true;
+    return state;
+}
+
+DeviceState Runtime::FlatPadLocked() const {
+    // Held where a controller would be in front of the player, but in front of the view: when
+    // the view turns, the hands and the guns in them turn with it. Where the guns point from
+    // there is the sticks' business (the title's own aiming).
+    // The hands go with the head when it leans or ducks, and the mouse wheel sets how far out
+    // they are held.
+    const Quat view = FromYawPitch(flat_yaw, flat_pitch);
+    const Vec3 reach = Rotate(view, {config.pad_offset.x, -config.flat_hands_below, -flat_reach});
+    const Vec3 body = Rotate(FromYawPitch(flat_yaw, 0.0f), {flat_lean, -flat_duck, 0.0f});
+    DeviceState state;
+    state.pose.position = {config.origin_offset.x + body.x + reach.x,
+                           config.origin_offset.y + body.y + reach.y,
+                           config.origin_offset.z + body.z + reach.z};
+    state.pose.orientation = view;
+    state.linear_velocity = flat_head_velocity;
+    state.angular_velocity = flat_angular_velocity;
+    state.sequence = flat_sequence != 0 ? flat_sequence : 1;
     state.tracked = true;
     return state;
 }

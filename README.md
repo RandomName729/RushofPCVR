@@ -7,7 +7,7 @@
 Play the PlayStation VR game on a **Meta Quest 3** through Virtual Desktop (or any OpenXR headset),
 from your own copy of the game, through a PS4 emulator.
 
-[![Version](https://img.shields.io/badge/version-0.5.7-2f81f7?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.6.0-2f81f7?style=flat-square)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-GPL--2.0--or--later-3fb950?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-8957e5?style=flat-square)](#requirements)
 [![Headset](https://img.shields.io/badge/headset-Quest%203%20%C2%B7%20OpenXR-f0883e?style=flat-square)](#requirements)
@@ -46,7 +46,7 @@ depth buffers, its timing and resolution).
 ## Status
 
 > [!NOTE]
-> **Early work in progress, version 0.5.7**, built and tested by one person on one PC and one
+> **Early work in progress, version 0.6.0**, built and tested by one person on one PC and one
 > Quest 3. Expect rough edges, and please report what you find
 > ([Troubleshooting](#troubleshooting)).
 
@@ -104,6 +104,16 @@ your **Controller type** (Meta Quest, PlayStation VR2 Sense, Valve Index, Window
    and the controller type that suit it (you can still change both). The headset switches to the game after a few seconds.
 6. In the game's own start-up question, choose the **DualShock** if you play with the DualSense, or the **Move controllers** if you play with the VR controllers.
 
+**No headset? Flat mode.** Press **Flat** in the Headset card of the start-up window,
+choose **Controller** or **Keyboard and mouse**, and press Play: the game shows in its window on the
+PC (F11 for full screen), and in its start-up question you choose the DualShock. With a controller
+(any kind) the triggers fire, the bumpers reload, the sticks aim the arms and the d-pad turns the
+view. With keyboard and mouse the mouse turns the view and both guns aim at the middle of the screen:
+left click fires the left gun, right click the right gun, R reloads both (Q the left, E the right),
+Esc is OPTIONS. To get out of the way of things, lean with **A** / **D** (or hold **L3** / **R3**) and
+duck with **S** or **Ctrl** (or L3 and R3 together); with keyboard and mouse, the mouse wheel moves the
+arms apart or together. Hold OPTIONS for a second to look straight ahead again.
+
 Settings, saves and the log live in `%LOCALAPPDATA%\RushVR`: settings in `pc-vr\settings.txt`, the
 log in `pc-vr\user\log\shad_log.txt`, saves in `pc-vr\user\home`.
 
@@ -132,9 +142,13 @@ setting is explained in the file itself.
 | `layer_scale` | The size of the picture handed to the headset's runtime, in percent of what the game draws: 100, 75 or 50 (when not set: 50 from an `eye_width` of 2048 up, 100 below). Shrinking it here, with a smoother filter than Virtual Desktop's, gives the PC and the stream less to carry, at some cost in sharpness. The Low, Medium and High buttons set it together with `eye_width`, `aniso`, `fxaa` and `sharpen`. |
 | `pc_view` | What the game's window on the PC shows (the headset is not affected): `left` (default) or `right`, that eye's picture cropped to fill the window; `merged`, both eyes joined into one flat picture (things very close up can look doubled across the middle); `both`, the whole picture with both lens circles. |
 | `pc_zoom` | How close in the cropped and merged views are, in percent: 100 (default) is the most that fits the window without black corners. |
+| `window_mode` | How the game's window shows: `windowed` (default), `fullscreen` or `borderless` (borderless fullscreen). F11 still switches while playing. |
 | `msaa`, `antialias` | Multisampling limits for games that use it. Rush of Blood draws without multisampling, so they change nothing here. |
 | `game` | The game's `eboot.bin`, its folder or its `.pkg`, when it is not in the `games` folder (set by the "Where is the game?" window). |
 | `hands` | `0`: do not place the controller by your hands. |
+| `flat` | `1`: flat mode, the game on the monitor without a headset (the start-up window's **Flat** button). |
+| `flat_controls` | Flat mode's controls: `controller` (default; any controller, the d-pad turns the view) or `keyboard` (keyboard and mouse; keys in `pc-vr\user\input_config\flat-keyboard.ini`). |
+| `flat_mouse` | How far the view turns for 100 pixels of mouse movement in flat mode, in degrees (1 to 30, default 8). |
 | `env` | Extra environment variables for the emulator, as many lines as needed. `env=SHADPS4_HITCH_PROBE=1` turns on the stutter probe (see below). |
 
 `fps`, `pace`, `real_time` and `dynamic` are in the file but do nothing for this game: it keeps its
@@ -258,9 +272,9 @@ To make the one-file `RushVR.exe` that is released (Windows PowerShell, from the
 with `tools\pkgtool` holding PkgTool as `tools\make-release.ps1` describes):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File tools\make-release.ps1 -Version 0.5.7
+powershell -ExecutionPolicy Bypass -File tools\make-release.ps1 -Version 0.6.0
 powershell -ExecutionPolicy Bypass -File tools\make-single-exe.ps1 `
-    -From build\release\RushVR-0.5.7-PC-VR-Windows -Out build\single\RushVR-0.5.7.exe
+    -From build\release\RushVR-0.6.0-PC-VR-Windows -Out build\single\RushVR-0.6.0.exe
 ```
 
 The first command packs the play folder (the emulator, the launcher, PkgTool and the default

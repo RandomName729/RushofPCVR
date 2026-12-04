@@ -41,6 +41,13 @@ void State::OnAxis(Axis axis, int value, bool smooth) {
     axis_smoothing_start_values[i] = axes[i];
     axis_smoothing_end_values[i] = value;
     axis_smoothing_flags[i] = smooth;
+    if (!smooth) {
+        // Not eased in: take the new value now, so the state pushed right after this carries
+        // it. Before, axes[] only reached it on the next smoothing tick, after the push, so the
+        // game got each change one event late (or not at all until some other input came in;
+        // flat mode's mouse wheel always left the arms one notch behind).
+        axes[i] = value;
+    }
     const auto toggle = [&](const auto button) {
         if (value > 0) {
             buttonsState |= button;
@@ -152,6 +159,13 @@ void GameController::Button(OrbisPadButtonDataOffset button, bool is_pressed) {
 
 void GameController::Axis(Input::Axis axis, int value, bool smooth) {
     m_state.OnAxis(axis, value, smooth);
+    PushState();
+}
+
+void GameController::Axes(Input::Axis first, int first_value, Input::Axis second,
+                          int second_value) {
+    m_state.OnAxis(first, first_value, false);
+    m_state.OnAxis(second, second_value, false);
     PushState();
 }
 

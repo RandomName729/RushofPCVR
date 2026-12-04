@@ -178,11 +178,14 @@ function Show-ButtonsWindow($owner, [int]$type, [string[]]$current) {
     return ,$chosen
 }
 # The version shown in the window's banner (the release scripts check that it is the release's).
-$launcherVersion = "0.5.7"
+$launcherVersion = "0.6.0"
+# What players see of it (the window's banner, the game window's title): "0.6.1 EA" for
+# "0.6.1-EA".
+$launcherVersionShown = $launcherVersion.Replace("-", " ")
 # Flat mode (the game on the monitor, without a headset) is offered in the window only where
-# this is $true (the 0.6.0 early-access build). With $false the VR / Flat buttons are hidden and
+# this is $true (from 0.6.0; it was hidden in 0.5.7). With $false the VR / Flat buttons are hidden and
 # the flat setting is ignored.
-$flatModeOffered = $false
+$flatModeOffered = $true
 
 # PS4 Pro mode ("neo_mode" in user\config.json) is always switched OFF now (see the call just
 # before the emulator starts): with it on, the game's flashlight shadows split into extra lines
@@ -207,6 +210,31 @@ function Set-NeoMode([bool]$on) {
         $text = [Text.Encoding]::UTF8.GetString($bytes, $skip, $bytes.Length - $skip)
         $word = if ($on) { "true" } else { "false" }
         $new = [regex]::Replace($text, '("neo_mode"\s*:\s*)(true|false)', ('${1}' + $word))
+        if ($new -ne $text) {
+            $body = [Text.Encoding]::UTF8.GetBytes($new)
+            $all = New-Object byte[] ($skip + $body.Length)
+            if ($skip -gt 0) { [Array]::Copy($bytes, 0, $all, 0, $skip) }
+            [Array]::Copy($body, 0, $all, $skip, $body.Length)
+            [IO.File]::WriteAllBytes($configFile, $all)
+        }
+    } catch {}
+}
+
+# window_mode: how the game's window on the PC shows, written to user\config.json (full_screen,
+# full_screen_mode) before the emulator starts: windowed, fullscreen (the screen given to the game
+# alone) or borderless (a window the size of the screen, quick to Alt+Tab out of).
+$windowModeKeys = @("windowed", "fullscreen", "borderless")
+function Set-WindowMode([string]$mode) {
+    $full = $(if ($mode -eq "windowed") { "false" } else { "true" })
+    $how = switch ($mode) { "fullscreen" { "Fullscreen" } "borderless" { "Fullscreen (Borderless)" } default { "Windowed" } }
+    try {
+        if (-not (Test-Path -LiteralPath $configFile)) { return }
+        $bytes = [IO.File]::ReadAllBytes($configFile)
+        $skip = 0
+        if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { $skip = 3 }
+        $text = [Text.Encoding]::UTF8.GetString($bytes, $skip, $bytes.Length - $skip)
+        $new = [regex]::Replace($text, '("full_screen"\s*:\s*)(true|false)', ('${1}' + $full))
+        $new = [regex]::Replace($new, '("full_screen_mode"\s*:\s*)"[^"]*"', ('${1}"' + $how + '"'))
         if ($new -ne $text) {
             $body = [Text.Encoding]::UTF8.GetBytes($new)
             $all = New-Object byte[] ($skip + $body.Length)
@@ -1907,7 +1935,7 @@ function Show-MenuModern {
         $header.SetBounds(1, 1, 734, 84)
         $header.Badge = ""
         $header.BadgeSolid = $false
-        $header.Version = $launcherVersion
+        $header.Version = $launcherVersionShown
         $form.Controls.Add($header)
         $minimizeButton = New-Object RushUi.CaptionButton
         $minimizeButton.Kind = 0
@@ -1972,7 +2000,7 @@ function Show-MenuModern {
         $flatControlsLabel = New-Label $headset "Play with" 18 50 296 20 $cDim 9
         $flatControlsIndex = [math]::Max(0, [array]::IndexOf($flatControlsKeys, (Setting "flat_controls" "controller")))
         $flatControlsBox = New-Dropdown $headset $flatControlsNames $flatControlsIndex 18 72 296
-        $tips.SetToolTip($flatControlsBox, "Controller: any controller (DualSense, Xbox and others). The sticks aim the two arms, the triggers fire, the bumpers reload, the d-pad turns the view. Keyboard and mouse: the mouse turns the view and both guns aim at the middle of the screen; left click fires the left gun, right click the right gun, R reloads both (Q the left, E the right), Esc is OPTIONS. The keys are in user\input_config\flat-keyboard.ini. Hold OPTIONS for a second to look straight ahead again.")
+        $tips.SetToolTip($flatControlsBox, "Controller: any controller (DualSense, Xbox and others). The sticks aim the two arms, the triggers fire, the bumpers reload, the d-pad turns the view. Keyboard and mouse: the mouse turns the view and both guns aim at the middle of the screen; left click fires the left gun, right click the right gun, R reloads both (Q the left, E the right), Esc is OPTIONS. The keys are in user\input_config\flat-keyboard.ini. Both: lean out of the way with A / D (keyboard) or L3 / R3 (controller), duck with S or Ctrl (or L3 and R3 together); the mouse wheel (keyboard and mouse) moves the arms apart or together. Hold OPTIONS for a second to look straight ahead again.")
         $flatMouseLabel = New-Label $headset "Mouse sensitivity" 18 112 196 20 $cDim 9
         $flatMouseValue = New-Label $headset "" 214 112 100 20 $cAccent 9.5 "Segoe UI Semibold" "TopRight"
         $flatMouseStart = [int][math]::Round((Read-Number "flat_mouse" 8))
@@ -2175,6 +2203,13 @@ function Show-MenuModern {
         $zoom = New-Slider $windowCard 10 24 $zoomStart 350 76 320
         $tips.SetToolTip($zoom, "How much of the picture the cropped views show. 100% is the most that fits the window without black corners; lower is closer in, higher shows more of the picture and brings black corners. Not used for the view with the lens circles.")
         $zoomText = New-Label $windowCard "100% fits the window with no black corners." 350 116 320 32 $cDim 8.5
+        $windowModeNames = @("Windowed", "Fullscreen", "Borderless fullscreen")
+        $windowModeShort = @("windowed", "fullscreen", "borderless")
+        [void](New-Label $windowCard "The game's window" 18 156 320 20 $cDim 9)
+        $windowModeIndex = [math]::Max(0, [array]::IndexOf($windowModeKeys, (Setting "window_mode" "windowed")))
+        $windowModeBox = New-Dropdown $windowCard $windowModeNames $windowModeIndex 18 178 320
+        $tips.SetToolTip($windowModeBox, "How the game's window shows on the PC. Windowed: a window you can move and resize. Fullscreen: the whole screen, given to the game alone. Borderless fullscreen: a window the size of the screen, quick to Alt+Tab out of. F11 switches between the window and full screen while you play.")
+        [void](New-Label $windowCard "F11 switches between the window and full screen while you play." 350 174 320 32 $cDim 8.5)
         $updateView = {
             $viewText.Text = switch ($viewBox.SelectedIndex) {
                 0 { "The left eye's picture, cropped to fill the window like a normal game." }
@@ -2186,10 +2221,11 @@ function Show-MenuModern {
             $zoom.Enabled = $zoomNow
             $zoomValue.ForeColor = $(if ($zoomNow) { $cAccent } else { $cDim })
             $zoomValue.Text = $(if ($zoomNow) { "" + ($zoom.Value * 5) + "%" } else { "" })
-            $windowCard.Summary = ($viewShort[$viewBox.SelectedIndex] + $(if ($zoomNow) { "  |  zoom " + ($zoom.Value * 5) + "%" } else { "" }))
+            $windowCard.Summary = ($viewShort[$viewBox.SelectedIndex] + $(if ($zoomNow) { "  |  zoom " + ($zoom.Value * 5) + "%" } else { "" }) + "  |  " + $windowModeShort[$windowModeBox.SelectedIndex])
         }
         $viewBox.Add_SelectedIndexChanged($updateView)
         $zoom.Add_ValueChanged($updateView)
+        $windowModeBox.Add_SelectedIndexChanged({ if ($flatOn.Checked) { & $flatGreyOut } else { & $updateView } })
         & $updateView
         $windowCard.Foldable = $true
         $windowCard.Open = $false
@@ -2317,7 +2353,7 @@ function Show-MenuModern {
             foreach ($c in @($maskBox, $layerBox, $marginBox, $viewBox, $zoom)) { $c.Enabled = -not $flat }
             foreach ($c in $moveCard.Controls) { $c.Enabled = -not $flat }
             if ($flat) {
-                $windowCard.Summary = "not used in flat mode: the left eye fills the window"
+                $windowCard.Summary = ("flat mode: the left eye fills the window  |  " + $windowModeShort[$windowModeBox.SelectedIndex])
                 foreach ($label in $moveValues) { $label.ForeColor = $cOff }
                 foreach ($label in $moveTitleLabels) { $label.ForeColor = $cOff }
             } else {
@@ -2581,8 +2617,8 @@ function Show-MenuModern {
                     $right += 342
                 }
                 if ($windowCard.Open) {
-                    $windowCard.SetBounds(736, $right, 688, 168)
-                    $right += 180
+                    $windowCard.SetBounds(736, $right, 688, 226)
+                    $right += 238
                 }
                 if ($right -gt 92) { $width = 736 + 712 }
                 $contentBottom = [math]::Max($y, $right + 2)
@@ -2650,6 +2686,7 @@ function Show-MenuModern {
     Save-Setting "fov" ($fov.Value * 5)
     Save-Setting "pc_view" ($viewKeys[$viewBox.SelectedIndex])
     Save-Setting "pc_zoom" ($zoom.Value * 5)
+    Save-Setting "window_mode" ($windowModeKeys[$windowModeBox.SelectedIndex])
     if ($flatModeOffered) {
         Save-Setting "flat" ($(if ($flatOn.Checked) { "1" } else { "0" }))
         Save-Setting "flat_controls" ($flatControlsKeys[$flatControlsBox.SelectedIndex])
@@ -2773,7 +2810,7 @@ if ($cropMargin -eq "off") {
 }
 $pcView = Setting "pc_view" "left"
 if (@("left", "right", "merged", "both") -contains $pcView) { $env:SHADPS4_PC_WINDOW = $pcView }
-$env:RUSHVR_VERSION = $launcherVersion   # the emulator's window is titled "<game> v<this>"
+$env:RUSHVR_VERSION = $launcherVersionShown   # the emulator's window is titled "<game> v<this>"
 $pcZoom = 100.0
 if ([double]::TryParse((Setting "pc_zoom" "100"), [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$pcZoom) -and $pcZoom -ne 100.0) {
     $env:SHADPS4_PC_WINDOW_ZOOM = ([math]::Max(30.0, [math]::Min(200.0, $pcZoom)) / 100.0).ToString([System.Globalization.CultureInfo]::InvariantCulture)
@@ -2937,11 +2974,12 @@ if ($flatMode) {
         Say "Keyboard and mouse: the mouse turns the view, and both guns aim at the middle of the screen."
         Say "Left click fires the left gun, right click the right gun. R reloads both, Q the left, E the right."
         Say "Space or Enter = cross, Esc = OPTIONS (hold it for a second to look straight ahead again)."
+        Say "A / D lean left / right, S or Ctrl ducks (to get out of the way). The mouse wheel moves the arms apart or together."
         Say "Alt+Tab frees the mouse. The keys are in user\input_config\flat-keyboard.ini (F8 reads it again)."
     } else {
         Say "Controller (any: DualSense, Xbox and others): the sticks aim the arms, the triggers fire,"
-        Say "the bumpers reload, the d-pad turns the view. Hold OPTIONS for a second (or press the PS or"
-        Say "Xbox button) to look straight ahead again."
+        Say "the bumpers reload, the d-pad turns the view. Hold L3 / R3 to lean left / right, both to duck."
+        Say "Hold OPTIONS for a second (or press the PS or Xbox button) to look straight ahead again."
     }
     Say "F11 switches the game's window to full screen."
 } else {
@@ -3011,6 +3049,7 @@ try {
 # PS4 Pro mode is always off (it broke the flashlight shadows); this also corrects copies whose
 # config still has it on.
 Set-NeoMode $false
+Set-WindowMode (Setting "window_mode" "windowed")
 
 # --- run --------------------------------------------------------------------------------------
 $logDir = Join-Path $here "user\log"

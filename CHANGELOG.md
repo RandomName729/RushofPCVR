@@ -3,6 +3,77 @@
 All notable changes to RushVR, newest first. RushVR is shadPS4 plus a VR layer and the fixes that
 let Until Dawn: Rush of Blood run under emulation.
 
+## 0.6.0 - 2026-12-04
+
+Flat mode for everyone: the game on the monitor, without a headset. (It was first out as the
+early-access builds 0.6.0 EA and 0.6.1 EA; this release has all of both, and the fixes since.)
+
+- **Flat mode: play on the monitor, without a headset.** The start-up window's Headset card has
+  **VR** and **Flat** buttons; Flat shows "Play with" (Controller or Keyboard and mouse) and a mouse
+  sensitivity slider instead of the headset choices. No OpenXR runtime is used: the emulator gives
+  the game a headset with nothing real behind it (`SHADPS4_FLAT=1`), and the game shows in its window
+  on the PC (F11 for full screen). In the game's start-up question choose the DualShock controller.
+  - **Controller** (any: DualSense, Xbox and others): the triggers fire, the bumpers reload, the
+    sticks aim the arms (the game's own aiming), and the **d-pad turns the view**; the guns turn with
+    it. The d-pad is used for that only (the game does not see it).
+  - **Keyboard and mouse** (`SHADPS4_FLAT_CONTROLS=keyboard`): the mouse turns the view like a
+    shooter and both guns aim at the middle of the screen. Left click fires the left gun, right click
+    the right gun, R reloads both (Q the left, E the right), Space or Enter is cross, Esc is OPTIONS.
+    (A key bound alone to several buttons now presses all of them; before, only the first got it,
+    so R reloaded only the left gun. Key combinations still win over single keys.)
+    The window holds the mouse (Alt+Tab frees it, a click into the window hands it back). The keys
+    are in `user\input_config\flat-keyboard.ini`, made the first time (F8 reads it again).
+  - **Lean and duck**, to get out of the way of what the ride swings at you: hold **A** / **D**
+    (keyboard) or **L3** / **R3** (controller) to lean the head left / right, **S** or **Ctrl** (or
+    L3 and R3 together) to duck. The head eases about 30 cm to the side or down; the hands go with
+    it. The game does not see these keys or the stick clicks in flat mode.
+  - **The mouse wheel moves the arms apart (up) or together (down)** with keyboard and mouse, 6
+    notches from the middle to the widest (`SHADPS4_FLAT_WHEEL_NOTCHES`). It sets both sticks (which
+    move the arms) off the middle by the same amount, the left one to the left and the right one to
+    the right, and each notch glides there in well under a tenth of a second
+    (`SHADPS4_FLAT_WHEEL_GLIDE_MS`, default 25; 0 jumps).
+  - **Game patch: the arms are where the sticks point** (flat mode with keyboard and mouse). In the
+    game's DualShock mode a stick moves its arm at a speed (arm += stick x speed x frame time), so a
+    stick held a little off the middle kept the arm creeping to the end of its range. Two
+    instructions of that code are skipped while the game loads, so the arm sits where the stick
+    points (still inside its range) and moves the moment the stick does; the sticks are also taken
+    without the game's dead zone (only the wheel sets them, so there is no drift to hide). Found by
+    the code itself, so other releases are patched if their code is the same; the log says so
+    ("the arms follow where the sticks point"). `SHADPS4_FLAT_ARM_POSITION=0` turns it off, `=1`
+    also uses it with a controller.
+  - The hands are held 11 cm below the eyes (they were 17; `SHADPS4_FLAT_HANDS=<cm>`).
+  - Holding OPTIONS for a second (or pressing the PS / Xbox button) looks straight ahead again. The
+    view goes 69 degrees up or down at most.
+  - Settings `flat`, `flat_controls`, `flat_mouse` (degrees for 100 pixels of mouse movement, 1 to
+    30, default 8); also `SHADPS4_FLAT_INVERT_Y=1` and `SHADPS4_FLAT_LOOK_SPEED=<degrees a second>`
+    (d-pad, default 90).
+  - **A centred widescreen view.** The window shows a rectangle from the left eye's picture,
+    centred on straight ahead (where the guns aim), the same amount to the left and right and up and
+    down, as wide as fits inside the lens circle and that eye's own part of the picture (about 100
+    degrees across with field of view 120). Before, the cut-out was centred on the lens circle,
+    about 5 degrees left of and 4 above straight ahead. The game is told the same field of view as
+    in VR (telling it another one moves its lens circle into the picture). Other window shapes show
+    less up and down or to the sides. `SHADPS4_FLAT_FOV=<degrees>` narrows it,
+    `SHADPS4_FLAT_WIDE=0` goes back to the plain cut-out. The options only a headset uses (PC window
+    view and zoom, black corners, picture size and margin sent to the headset, the Move controllers)
+    are greyed out; they stay saved for VR.
+- **Game window: windowed, fullscreen or borderless fullscreen**, a new choice in the start-up
+  window's PC window card (setting `window_mode`: `windowed`, `fullscreen`, `borderless`). The launcher
+  writes it to `user\config.json` (`full_screen`, `full_screen_mode`) before the game starts. F11 still
+  switches while playing.
+- **No more flickering black and white blocks at the top left of the game's window** (in VR and
+  flat). They were a frame counter stamped on every picture for a host that reads the window; nothing
+  on PC reads it, so it is off now (`SHADPS4_FRAME_MARKER=1` turns it back on).
+- **Stick values set without easing reach the game at once.** They were handed to the game one input
+  event late (the mouse wheel's arm moves stayed a notch behind, and the first notch did nothing).
+- **The shader cache no longer crashes the start.** With `pipeline_cache_enabled` turned on in
+  `user\config.json` (it is off by default), the second start read back two lists of each saved
+  shader as stale pointers and crashed or corrupted memory. They are now saved entry by entry; older
+  cache entries are skipped and rebuilt.
+- Known in flat mode: the picture is still cut from the left eye of the VR picture (seen from
+  about 3 cm left of the head's middle), and both eyes are still drawn (as heavy for the PC as VR).
+  A picture drawn for a monitor needs more changes in the game itself (later).
+
 ## 0.5.7 - 2026-11-11
 
 - **Asian release (CUSA04006, English/Chinese/Korean): clock fix and sharper picture.** Its game

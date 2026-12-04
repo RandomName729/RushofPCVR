@@ -72,6 +72,11 @@
 #pc_view=left
 #pc_zoom=100
 
+# How the game's window shows on the PC: windowed (the default), fullscreen (the whole screen,
+# given to the game alone) or borderless (a window the size of the screen, quick to Alt+Tab out
+# of). F11 switches between the window and full screen while playing. (The window sets it.)
+#window_mode=windowed
+
 # The size of the picture handed to the headset's runtime, in percent of the size the game draws
 # it at: 100, 75 or 50. It is shrunk to that here, with a smoother filter than Virtual Desktop's.
 # Smaller is lighter for the PC and the stream, and softer. 100 is the default and the sharpest:
@@ -163,6 +168,22 @@
 # and none, as far as the controller has them. Not set: the default layout.
 #move_controller=touch
 #move_bind_touch_cross=lower
+
+# 1: flat mode, the game on the monitor without a headset (the start-up window's
+# VR / Flat buttons in the Headset card). No VR runtime is used; the game shows in its window on
+# the PC (F11 for full screen). In the game's start-up question choose the DualShock controller.
+# flat_controls: controller (any controller: the sticks aim the arms, the triggers fire, the
+# bumpers reload, the d-pad turns the view) or keyboard (the mouse turns the view and both guns
+# aim at the middle of the screen; left click fires the left gun, right click the right gun, R
+# reloads both, Q the left, E the right, Esc is OPTIONS; the keys are in
+# user\input_config\flat-keyboard.ini). flat_mouse: how far the view turns for 100 pixels of the
+# mouse, in degrees (1 to 30). Holding OPTIONS for a second looks straight ahead again. To get
+# out of the way of things: A / D (keyboard) or L3 / R3 (controller) lean left / right, S, Ctrl or
+# L3 and R3 together duck, while held. With keyboard and mouse, the mouse wheel moves the arms
+# apart (up) or together (down).
+#flat=0
+#flat_controls=controller
+#flat_mouse=8
 
 # Extra environment variables for the emulator, as many lines as needed.
 eye_width=1152

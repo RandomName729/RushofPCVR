@@ -296,6 +296,94 @@ void PatchRush(VAddr base, u64 size) {
              RushPool >> 20, *pool);
 }
 
+// Rush of Blood's ROBInputComponent, with a DualShock (its default input mode, 2): each frame a
+// stick moves its arm at a speed (the resource's AxisXHoldMoveSpeed / AxisYHoldMoveSpeed), so a
+// stick held a little off the middle keeps the arm creeping until it reaches the end of its range
+// (US 1.00 at 0xbfd23d):
+//   vmulss xmm4, xmm7, [r14+rdx*4+0x118]   ; stick (after the dead zone) times the speed
+//   mov esi, 0 / test edx, edx / mov eax, 0 / cmove rsi, r9 / cmove rax, r10
+//   vmulss xmm4, xmm4, xmm10               ; times the frame's time
+//   vaddss xmm4, xmm4, [r11]               ; plus where the arm was
+//   vmovss [r11], xmm4                     ; then kept inside the range and stored
+constexpr std::array<u8, 45> RushArmSpeedCode{
+    0xc4, 0xc1, 0x42, 0x59, 0xa4, 0x96, 0x18, 0x01, 0x00, 0x00, 0xbe, 0x00, 0x00, 0x00, 0x00,
+    0x85, 0xd2, 0xb8, 0x00, 0x00, 0x00, 0x00, 0x49, 0x0f, 0x44, 0xf1, 0x49, 0x0f, 0x44, 0xc2,
+    0xc4, 0xc1, 0x5a, 0x59, 0xe2, 0xc4, 0xc1, 0x5a, 0x58, 0x23, 0xc4, 0xc1, 0x7a, 0x11, 0x23};
+// The two instructions "times the frame's time" and "plus where the arm was", 10 bytes from 30
+// on: replaced by two 5-byte NOPs, the arm is where the stick points (stick times the speed, kept
+// inside the range), and moves the moment the stick does.
+constexpr std::size_t RushArmSpeedTimeAt = 30;
+constexpr std::array<u8, 10> RushArmNoTime{0x0f, 0x1f, 0x44, 0x00, 0x00,
+                                           0x0f, 0x1f, 0x44, 0x00, 0x00};
+
+// Before that (0xbfcb77), each stick goes through the resource's dead-zone curve, x = curve(x) *
+// x (and y the same with the second curve): nothing near the middle, and not in a straight line.
+//   mov r14, [r13+0x10] / mov rdi, [r14+0x130] / call curve / vmulss xmm0, xmm0, [rbp-0xd0]
+//   vmovss [rbp-0x50], xmm0 / vmovaps [rbp-0xd0], xmm0 / vmovss xmm0, [rbp-0xc0]
+//   mov rdi, [r14+0x138] / call curve / vmulss xmm0, xmm0, [rbp-0xc0]
+constexpr std::array<u8, 65> RushStickDeadZoneCode{
+    0x4d, 0x8b, 0x75, 0x10, 0x49, 0x8b, 0xbe, 0x30, 0x01, 0x00, 0x00, 0xe8, 0x79, 0x5a, 0x8e,
+    0xff, 0xc5, 0xfa, 0x59, 0x85, 0x30, 0xff, 0xff, 0xff, 0xc5, 0xfa, 0x11, 0x45, 0xb0, 0xc5,
+    0xf8, 0x29, 0x85, 0x30, 0xff, 0xff, 0xff, 0xc5, 0xfa, 0x10, 0x85, 0x40, 0xff, 0xff, 0xff,
+    0x49, 0x8b, 0xbe, 0x38, 0x01, 0x00, 0x00, 0xe8, 0x50, 0x5a, 0x8e, 0xff, 0xc5, 0xfa, 0x59,
+    0x85, 0x40, 0xff, 0xff, 0xff};
+// "call curve; vmulss xmm0, xmm0, [stick]" (13 bytes, at 11 and at 52) becomes "vmovss xmm0,
+// [stick]" and a 5-byte NOP: the stick as it is.
+constexpr std::size_t RushStickXCurveAt = 11;
+constexpr std::size_t RushStickYCurveAt = 52;
+constexpr std::array<u8, 13> RushStickXPlain{0xc5, 0xfa, 0x10, 0x85, 0x30, 0xff, 0xff,
+                                             0xff, 0x0f, 0x1f, 0x44, 0x00, 0x00};
+constexpr std::array<u8, 13> RushStickYPlain{0xc5, 0xfa, 0x10, 0x85, 0x40, 0xff, 0xff,
+                                             0xff, 0x0f, 0x1f, 0x44, 0x00, 0x00};
+std::atomic<bool> rush_sticks_without_dead_zone{false};
+
+/// Flat mode with keyboard and mouse: the arms follow the sticks' position (which the mouse wheel
+/// sets) instead of moving at the sticks' speed, and the sticks are taken as they are (only the
+/// wheel sets them there, so there is no stick drift to hide). SHADPS4_FLAT_ARM_POSITION=0 leaves the game's
+/// own way; =1 also uses it with a controller in flat mode.
+void PatchRushArms(VAddr base, u64 size) {
+    const auto& vr = Vr::Runtime::Instance();
+    if (!vr.IsFlat()) {
+        return;
+    }
+    bool wanted = vr.FlatUsesMouse();
+    if (const char* value = std::getenv("SHADPS4_FLAT_ARM_POSITION");
+        value != nullptr && *value != '\0') {
+        wanted = *value != '0';
+    }
+    if (!wanted || size < RushArmSpeedCode.size() || size > (1ull << 30)) {
+        return;
+    }
+    const u8* image = reinterpret_cast<const u8*>(base);
+    const auto found = FindOnce(image, size, RushArmSpeedCode.data(), RushArmSpeedCode.size());
+    if (!found) {
+        LOG_WARNING(Core, "Rush of Blood: the arms' stick code was not found in this build, so the "
+                          "sticks move the arms at a speed as in the game");
+        return;
+    }
+    std::memcpy(reinterpret_cast<void*>(base + *found + RushArmSpeedTimeAt), RushArmNoTime.data(),
+                RushArmNoTime.size());
+    LOG_INFO(Core, "Rush of Blood: the arms follow where the sticks point (flat mode), code at "
+                   "{:#x}",
+             *found + RushArmSpeedTimeAt);
+    if (!vr.FlatUsesMouse()) {
+        return;
+    }
+    const auto dead_zone =
+        FindOnce(image, size, RushStickDeadZoneCode.data(), RushStickDeadZoneCode.size());
+    if (!dead_zone) {
+        LOG_WARNING(Core, "Rush of Blood: the sticks' dead zone code was not found in this build");
+        return;
+    }
+    std::memcpy(reinterpret_cast<void*>(base + *dead_zone + RushStickXCurveAt),
+                RushStickXPlain.data(), RushStickXPlain.size());
+    std::memcpy(reinterpret_cast<void*>(base + *dead_zone + RushStickYCurveAt),
+                RushStickYPlain.data(), RushStickYPlain.size());
+    rush_sticks_without_dead_zone = true;
+    LOG_INFO(Core, "Rush of Blood: the sticks are taken without the dead zone, code at {:#x}",
+             *dead_zone);
+}
+
 /// "1440x1536" and the like, for a level of the list.
 std::string SizeName(s32 level) {
     if (level < 0 || level > LastHeadsetLevel) {
@@ -814,6 +902,10 @@ private:
 
 } // namespace
 
+bool RushSticksWithoutDeadZone() {
+    return rush_sticks_without_dead_zone.load();
+}
+
 const char* RushRelease() {
     const auto serial = Common::ElfInfo::Instance().GameSerial();
     if (serial == "CUSA03683") {
@@ -963,6 +1055,7 @@ void Prepare() {
 void OnGameLoaded(VAddr base, u64 size) {
     if (IsRush()) {
         PatchRush(base, size);
+        PatchRushArms(base, size);
         return;
     }
     if (Common::ElfInfo::Instance().GameSerial() != "CUSA12392" || size < ImageEnd ||

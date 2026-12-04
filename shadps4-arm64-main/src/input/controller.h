@@ -97,6 +97,9 @@ public:
 
     void Button(Libraries::Pad::OrbisPadButtonDataOffset button, bool isPressed);
     void Axis(Input::Axis axis, int value, bool smooth = true);
+    /// Two axes at once, set without easing and handed to the title as one state (so it never
+    /// sees one moved without the other).
+    void Axes(Input::Axis first, int first_value, Input::Axis second, int second_value);
     void ApplyRemoteState(Libraries::Pad::OrbisPadButtonDataOffset buttons,
                           const std::array<int, 6>& axes, bool touch_down, float touch_x,
                           float touch_y);

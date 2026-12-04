@@ -25,6 +25,7 @@
 #include "core/devtools/layer.h"
 #include "core/emulator_settings.h"
 #include "core/emulator_state.h"
+#include "core/vr/vr_runtime.h"
 #include "imgui/big_picture/settings_dialog_layer.h"
 #include "input/controller.h"
 #include "input/input_mouse.h"
@@ -126,6 +127,70 @@ analog_deadzone = rightjoystick, 5, 127
 override_controller_color = false, 0, 0, 255
 )";
 }
+/// Flat mode with keyboard and mouse (see Core::Vr::Config::flat_mouse) reads its keys from
+/// flat-keyboard.ini, made from this the first time.
+constexpr std::string_view GetFlatKeyboardConfig() {
+    return R"(# Flat mode with keyboard and mouse. Made the first time flat mode ran with
+# keyboard and mouse; change the keys here (F8 in the game reads this file again). The mouse
+# turns the view and both guns aim at the middle of the screen.
+
+# Fire: left click the left gun, right click the right gun
+l2 = leftbutton
+r2 = rightbutton
+
+# Reload: R both guns, Q the left one, E the right one
+l1 = q
+r1 = e
+l1 = r
+r1 = r
+
+cross = space
+cross = enter
+circle = backspace
+square = f
+triangle = t
+options = escape
+touchpad_center = tab
+
+pad_up = up
+pad_down = down
+pad_left = left
+pad_right = right
+
+# A controller works at the same time
+
+triangle = triangle
+cross = cross
+square = square
+circle = circle
+
+l1 = l1
+l2 = l2
+l3 = l3
+r1 = r1
+r2 = r2
+r3 = r3
+
+options = options
+touchpad_center = back
+
+pad_up = pad_up
+pad_down = pad_down
+pad_left = pad_left
+pad_right = pad_right
+
+axis_left_x = axis_left_x
+axis_left_y = axis_left_y
+axis_right_x = axis_right_x
+axis_right_y = axis_right_y
+
+analog_deadzone = leftjoystick, 5, 127
+analog_deadzone = rightjoystick, 5, 127
+
+override_controller_color = false, 0, 0, 255
+)";
+}
+
 std::filesystem::path GetInputConfigFile(const std::string& game_id) {
     // Read configuration file of the game, and if it doesn't exist, generate it from default
     // If that doesn't exist either, generate that from getDefaultConfig() and try again
@@ -212,6 +277,13 @@ std::filesystem::path GetInputConfigFile(const std::string& game_id) {
         std::ofstream global_out(config_file, std::ios::app);
         for (auto const& b : default_bindings_to_add) {
             global_out << b.first << " = " << b.second << "\n";
+        }
+    }
+
+    if (game_id == "flat-keyboard" && !std::filesystem::exists(config_file)) {
+        std::ofstream flat_config_stream(config_file);
+        if (flat_config_stream) {
+            flat_config_stream << GetFlatKeyboardConfig();
         }
     }
 
@@ -358,6 +430,9 @@ std::optional<int> parseInt(const std::string& s) {
 void ParseInputConfig(const std::string game_id = "") {
     std::string game_id_or_default =
         EmulatorSettings.IsUseUnifiedInputConfig() ? "default" : game_id;
+    if (Core::Vr::Runtime::Instance().FlatUsesMouse()) {
+        game_id_or_default = "flat-keyboard";
+    }
     const auto config_file = GetInputConfigFile(game_id_or_default);
     const auto global_config_file = GetInputConfigFile("global");
 
@@ -956,7 +1031,11 @@ InputEvent BindingConnection::ProcessBinding() {
         while (pressed_it != pressed_keys.end()) {
             if (pressed_it->first.input == key && (pressed_it->second == false)) {
                 key_found = true;
-                if (output->positive_axis) {
+                // A key taken by a combination (several keys) is not also used by bindings of
+                // fewer keys (those come later): Shift+W does not also press what W alone does.
+                // A key bound alone to several outputs presses all of them (flat mode's R reloads
+                // both guns: l1 = r and r1 = r; before, only the first one got it).
+                if (output->positive_axis && input_keys.size() > 1) {
                     flags_to_set.push_back(&pressed_it->second);
                 }
                 if (pressed_it->first.input.type == InputType::Axis) {

@@ -1,6 +1,11 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdlib>
+#include <optional>
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_hints.h>
 #include <SDL3/SDL_init.h>
@@ -18,6 +23,7 @@
 #include "core/debug_state.h"
 #include "core/devtools/layer.h"
 #include "core/emulator_settings.h"
+#include "core/known_title.h"
 #include "core/libraries/kernel/time.h"
 #include "core/libraries/pad/pad.h"
 #include "core/libraries/system/userservice.h"
@@ -41,6 +47,53 @@ CMRC_DECLARE(res);
 namespace Frontend {
 
 using namespace Libraries::Pad;
+
+// Flat mode's mouse wheel (see the wheel in WaitEvent): the arms glide to where the wheel puts
+// them, quickly and easing in at the end, so each notch is a smooth move and not a jump. A timer
+// moves both sticks a step every few milliseconds while they are not there yet.
+namespace FlatWheel {
+static constexpr float Widest = 125.0f;
+static constexpr Uint32 TickMs = 5;
+static std::atomic<float> target{0.0f}; // -1 (together) to 1 (apart)
+static std::atomic<float> shown{0.0f};
+static std::atomic<bool> gliding{false};
+static float glide_ms = 25.0f; // time constant (SHADPS4_FLAT_WHEEL_GLIDE_MS, 0: jump)
+
+static void Set(Input::GameController* pad, float spread) {
+    // Where the game still has its dead zone (its build was not patched), the sticks start past
+    // it: smaller amounts would do nothing.
+    static const float dead_zone =
+        Core::KnownTitle::RushSticksWithoutDeadZone() ? 0.0f : 30.0f;
+    const float size =
+        spread == 0.0f ? 0.0f : dead_zone + std::abs(spread) * (Widest - dead_zone);
+    const int stick = static_cast<int>(std::lround(spread < 0.0f ? -size : size));
+    pad->Axes(Input::Axis::LeftX, Input::GetAxis(-0x80, 0x7f, -stick), Input::Axis::RightX,
+              Input::GetAxis(-0x80, 0x7f, stick));
+}
+
+static Uint32 Tick(void* userdata, SDL_TimerID, Uint32) {
+    auto* pad = static_cast<Input::GameController*>(userdata);
+    const float goal = target.load();
+    float now = shown.load();
+    const float left = goal - now;
+    if (std::abs(left) < 0.004f) {
+        now = goal;
+    } else {
+        now += left * (1.0f - std::exp(-static_cast<float>(TickMs) / glide_ms));
+    }
+    shown = now;
+    Set(pad, std::abs(now) < 0.004f ? 0.0f : now);
+    if (now == goal) {
+        gliding = false;
+        // A notch that came in just now is picked up by a new timer.
+        if (target.load() != goal && !gliding.exchange(true)) {
+            return TickMs;
+        }
+        return 0;
+    }
+    return TickMs;
+}
+} // namespace FlatWheel
 
 static OrbisPadButtonDataOffset SDLGamepadToOrbisButton(u8 button) {
     using OPBDO = OrbisPadButtonDataOffset;
@@ -94,6 +147,19 @@ static Uint32 SDLCALL PollControllerLightColour(void* userdata, SDL_TimerID time
     auto* controller = reinterpret_cast<Input::GameController*>(userdata);
     controller->PollLightColour();
     return interval;
+}
+
+/// Flat mode with keyboard and mouse: the window keeps the mouse (hidden, held inside it) so
+/// that moving it turns the view. Asked for again whenever the window gets the mouse back.
+static void LockFlatMouse(SDL_Window* window, const char* why) {
+    if (SDL_GetWindowRelativeMouseMode(window)) {
+        return;
+    }
+    if (SDL_SetWindowRelativeMouseMode(window, true)) {
+        LOG_INFO(Input, "Flat mode: the mouse is held by the game ({})", why);
+    } else {
+        LOG_WARNING(Input, "Flat mode: the mouse could not be held ({}): {}", why, SDL_GetError());
+    }
 }
 
 WindowSDL::WindowSDL(s32 width_, s32 height_, Input::GameControllers* controllers_,
@@ -219,6 +285,13 @@ WindowSDL::WindowSDL(s32 width_, s32 height_, Input::GameControllers* controller
     if (EmulatorSettings.IsBackgroundControllerInput()) {
         SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     }
+
+    // Flat mode with keyboard and mouse: the window keeps the mouse, which turns the view.
+    if (Core::Vr::Runtime::Instance().FlatUsesMouse() && !headless) {
+        LOG_INFO(Input, "Flat mode: the mouse turns the view (Alt+Tab to get it back, click the "
+                        "window to hand it to the game again)");
+        LockFlatMouse(window, "the window opened");
+    }
 }
 
 WindowSDL::~WindowSDL() = default;
@@ -291,7 +364,107 @@ void WindowSDL::WaitEvent() {
     case SDL_EVENT_MOUSE_WHEEL_OFF:
     case SDL_EVENT_KEY_DOWN:
     case SDL_EVENT_KEY_UP:
+        // Flat mode: a click into the window while the mouse is free hands it to the game; that
+        // click fires nothing.
+        if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
+            Core::Vr::Runtime::Instance().FlatUsesMouse() &&
+            !SDL_GetWindowRelativeMouseMode(window)) {
+            LockFlatMouse(window, "the window was clicked");
+            break;
+        }
+        // Flat mode with keyboard and mouse: the mouse wheel moves the two arms apart (up) or
+        // together (down). The sticks, which move each arm, are free there: both are held off
+        // the middle by the same amount, the left one to the left and the right one to the right.
+        // The wheel's own amount is used (a smooth-scrolling wheel turns in fractions of a
+        // notch), 6 notches from the middle to the widest (SHADPS4_FLAT_WHEEL_NOTCHES), both
+        // sticks set at once. In this mode the game is patched so that the arms are where the
+        // sticks point, without its dead zone (see PatchRushArms in known_title.cpp); the sticks
+        // glide to the wheel's new spot in well under a tenth of a second (FlatWheel above),
+        // starting at once.
+        if (event.type == SDL_EVENT_MOUSE_WHEEL &&
+            Core::Vr::Runtime::Instance().FlatUsesMouse()) {
+            static const auto env_number = [](const char* name, float fallback, float lowest,
+                                              float highest) {
+                const char* value = std::getenv(name);
+                return value == nullptr || *value == '\0'
+                           ? fallback
+                           : std::clamp(static_cast<float>(std::atof(value)), lowest, highest);
+            };
+            static const float notches_to_widest =
+                env_number("SHADPS4_FLAT_WHEEL_NOTCHES", 6.0f, 1.0f, 30.0f);
+            static const bool glide = [&] {
+                FlatWheel::glide_ms = env_number("SHADPS4_FLAT_WHEEL_GLIDE_MS", 25.0f, 0.0f, 500.0f);
+                return FlatWheel::glide_ms > 0.0f;
+            }();
+            const float steps = event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -event.wheel.y
+                                                                                 : event.wheel.y;
+            float spread = std::clamp(FlatWheel::target.load() + steps / notches_to_widest, -1.0f,
+                                      1.0f);
+            if (std::abs(spread) < 0.01f) {
+                spread = 0.0f;
+            }
+            FlatWheel::target = spread;
+            auto* pad = controllers[0];
+            if (!glide) {
+                FlatWheel::shown = spread;
+                FlatWheel::Set(pad, spread);
+            } else if (!FlatWheel::gliding.exchange(true)) {
+                // The first step now, the rest from the timer.
+                if (FlatWheel::Tick(pad, 0, 0) != 0) {
+                    SDL_AddTimer(FlatWheel::TickMs, FlatWheel::Tick, pad);
+                }
+            }
+            break;
+        }
+        // Flat mode with keyboard and mouse: A and D lean the head left and right, S or Ctrl
+        // ducks, while held (the game does not see these keys).
+        if ((event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) &&
+            Core::Vr::Runtime::Instance().FlatUsesMouse()) {
+            using Move = Core::Vr::Runtime::FlatMove;
+            std::optional<Move> move;
+            switch (event.key.scancode) {
+            case SDL_SCANCODE_A:
+                move = Move::LeanLeft;
+                break;
+            case SDL_SCANCODE_D:
+                move = Move::LeanRight;
+                break;
+            case SDL_SCANCODE_S:
+            case SDL_SCANCODE_LCTRL:
+            case SDL_SCANCODE_RCTRL:
+                move = Move::Duck;
+                break;
+            default:
+                break;
+            }
+            if (move) {
+                Core::Vr::Runtime::Instance().FlatBody(*move, event.type == SDL_EVENT_KEY_DOWN);
+                break;
+            }
+        }
         OnKeyboardMouseInput(&event);
+        break;
+    case SDL_EVENT_MOUSE_MOTION:
+        if (Core::Vr::Runtime::Instance().FlatUsesMouse()) {
+            if (SDL_GetWindowRelativeMouseMode(window)) {
+                Core::Vr::Runtime::Instance().FlatMouseMoved(event.motion.xrel, event.motion.yrel);
+            } else if (SDL_GetKeyboardFocus() == window) {
+                LockFlatMouse(window, "the mouse moved in the window");
+            }
+        }
+        break;
+    case SDL_EVENT_WINDOW_FOCUS_GAINED:
+        // Back from another window: the mouse turns the view again.
+        if (Core::Vr::Runtime::Instance().FlatUsesMouse()) {
+            LockFlatMouse(window, "the window got the focus");
+        }
+        break;
+    case SDL_EVENT_WINDOW_FOCUS_LOST:
+        if (Core::Vr::Runtime::Instance().FlatUsesMouse() &&
+            SDL_GetWindowRelativeMouseMode(window)) {
+            SDL_SetWindowRelativeMouseMode(window, false);
+            LOG_INFO(Input, "Flat mode: the mouse is free (the window lost the focus)");
+        }
         break;
     case SDL_EVENT_GAMEPAD_ADDED:
     case SDL_EVENT_GAMEPAD_REMOVED:
@@ -467,6 +640,45 @@ void WindowSDL::OnGamepadEvent(const SDL_Event* event) {
         event->gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE) {
         Core::Vr::Runtime::Instance().NotePadButton(Core::Vr::Runtime::PadButton::Home,
                                                     event->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);
+    }
+
+    // Flat mode: the d-pad turns the view while it is held, and the title does not see it.
+    if ((event->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ||
+         event->type == SDL_EVENT_GAMEPAD_BUTTON_UP) &&
+        Core::Vr::Runtime::Instance().IsFlat()) {
+        using Look = Core::Vr::Runtime::FlatLook;
+        std::optional<Look> look;
+        switch (event->gbutton.button) {
+        case SDL_GAMEPAD_BUTTON_DPAD_UP:
+            look = Look::Up;
+            break;
+        case SDL_GAMEPAD_BUTTON_DPAD_DOWN:
+            look = Look::Down;
+            break;
+        case SDL_GAMEPAD_BUTTON_DPAD_LEFT:
+            look = Look::Left;
+            break;
+        case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:
+            look = Look::Right;
+            break;
+        default:
+            break;
+        }
+        if (look) {
+            Core::Vr::Runtime::Instance().FlatDpad(*look,
+                                                   event->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);
+            return;
+        }
+        // The stick clicks lean the head: L3 to the left, R3 to the right, both to duck.
+        if (event->gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_STICK ||
+            event->gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_STICK) {
+            using Move = Core::Vr::Runtime::FlatMove;
+            Core::Vr::Runtime::Instance().FlatBody(
+                event->gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_STICK ? Move::LeanLeft
+                                                                       : Move::LeanRight,
+                event->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);
+            return;
+        }
     }
 
     // the touchpad button shouldn't be rebound to anything else,

@@ -68,6 +68,8 @@ function Write-Text([string]$path, [string]$text, $encoding = $utf8) {
 }
 
 $name = "RushVR-$Version"
+# What players read: "0.6.1 EA" for the version 0.6.1-EA (and "0.6.0" for 0.6.0).
+$shown = $Version.Replace("-", " ")
 $out = Join-Path $root "build\release"
 $pc = Join-Path $out "$name-PC-VR-Windows"
 Remove-Tree $out
@@ -127,8 +129,8 @@ European CUSA02350 and Asian CUSA04006 releases work as well) in this folder, th
 If the game is somewhere else, just start: a window asks where it is.
 "@
 Write-Text (Join-Path $pc "README.txt") @"
-RushVR $Version - Until Dawn: Rush of Blood in VR, played on this PC and shown in a Meta Quest
-through Virtual Desktop.
+RushVR $shown - Until Dawn: Rush of Blood in VR, played on this PC and shown in a Meta Quest
+through Virtual Desktop, or flat on the PC's monitor without a headset.
 
 1. Put your own copy of the game in the games folder: its folder (the one with eboot.bin in
    it) or its .pkg file, which is unpacked the first time. Or skip this: a window asks where
@@ -149,7 +151,20 @@ through Virtual Desktop.
 5. In the game's own start-up question, choose the DualShock controller if you play with the
    DualSense, or the Move controllers if you play with the Quest controllers.
 
-What is new in $Version (the whole list is in CHANGELOG.md): the Asian release of the game
+No headset? Press Flat in the Headset card of the start-up window, choose Controller (any kind:
+the triggers fire, the bumpers reload, the sticks aim the arms, the d-pad turns the view) or
+Keyboard and mouse (the mouse turns the view and aims; left click fires the left gun, right click
+the right gun, R reloads both, Q the left, E the right, Esc is OPTIONS), and press Play. The game
+shows in its window (F11 for full screen); in its start-up question choose the DualShock. Hold
+OPTIONS for a second to look straight ahead again. To get out of the way of things, lean with A / D
+(or hold L3 / R3 on a controller) and duck with S or Ctrl (or L3 and R3 together); with keyboard
+and mouse, the mouse wheel moves the arms apart or together.
+
+What is new in $shown (the whole list is in CHANGELOG.md): flat mode, the game on the monitor
+without a headset, played with any controller or with keyboard and mouse (lean and duck to get out
+of the way of things, the mouse wheel moves the arms apart or together); a choice of windowed,
+fullscreen or borderless fullscreen for the game's window; and no more flickering blocks at the top
+left of the game's window. From 0.5.7: the Asian release of the game
 (CUSA04006, English/Chinese/Korean) gets the same speed and picture fixes as the US one, and the
 game no longer asks to calibrate the Move controllers again when you hold them still. From
 0.5.6: SteamVR (PS VR2) no longer crashes at the start, a Log tab to read and save the log, a much sharper picture in the
