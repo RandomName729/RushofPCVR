@@ -94,10 +94,10 @@ your **Controller type** (Meta Quest, PlayStation VR2 Sense, Valve Index, Window
    the game's folder, or the `.pkg` (unpacked once into the RushVR folder, about 13 GB, a minute or
    so). The game can stay where it is; RushVR remembers it. A short path (`C:\Games\Rush`) is the
    safest, though since 0.4.1 paths over Windows' 260 characters open too.
-3. **Set up Virtual Desktop.** Install the Streamer on the PC and choose **VDXR** as its OpenXR
+3. **Set up Virtual Desktop. (Optional)** Install the Streamer on the PC and choose **VDXR** as its OpenXR
    runtime. In the headset, set the streaming frame rate to **120**. (SteamVR works instead: choose
    it under "Headset connection" with the headset connected to SteamVR first; tested through level 4.)
-4. **Connect the DualSense to the PC** (or, for the VR controllers, unplug it and pick **Move controllers**
+4. **Connect the DualSense to the PC. (Optional)** (or, for the VR controllers, unplug it and pick **Move controllers**
    in the "Controllers" card), then connect to the PC with Virtual Desktop and start
    `RushVR.exe` on the desktop you see in the headset.
 5. **Pick your headset, a picture quality, and press Play.** Picking the headset sets the field of view
